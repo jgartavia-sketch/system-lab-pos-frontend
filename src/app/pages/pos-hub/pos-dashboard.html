@@ -12,7 +12,7 @@
       <article><span>Gastos operativos</span><strong>{{money(report.operating_expenses ?? report.cash_expenses)}}</strong><small>Alquileres, servicios y otros gastos registrados.</small></article>
       <article><span>Costo de lo vendido</span><strong>{{money(report.cost)}}</strong><small>Costos guardados en las ventas.</small></article>
     </div>
-    <button type="button" (click)="showFinances.emit()" style="margin-bottom:22px">Registrar gasto, compra o ingreso</button>
+    
     <div class="panel profit-chart"><div class="chart-heading"><h2>Ingresos, salidas y utilidad por día</h2><div class="chart-legend"><span><i class="gross-key"></i>Ingresos</span><span><i class="expense-key"></i>Salidas: costos y gastos</span><span><i class="result-key"></i>Utilidad estimada</span></div></div>
       <div class="chart-scroll" *ngIf="report.daily?.length; else noDaily" tabindex="0" role="region" aria-label="Gráfica de ingresos, costos y gastos y utilidad por día; el detalle está disponible abajo">
         <svg viewBox="0 0 900 250" role="img" aria-label="Evolución diaria de ingresos, salidas operativas y utilidad estimada">
