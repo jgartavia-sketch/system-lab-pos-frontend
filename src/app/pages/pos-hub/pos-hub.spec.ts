@@ -119,4 +119,75 @@ describe('Interacciones del POS', () => {
     component.creditInitial=1000;component.data.register=null;expect(component.validCredit).toBe(false);
     component.receipt={id:35};component.viewCredit({id:35});expect(component.receipt).toBeNull();expect(component.tab).toBe('credit');expect(component.creditOrderId).toBe(35);
   });
+  it('el salón registra servicios sin cocina ni inventario y genera código interno',async()=>{
+    component.mode='salon';component.data.permissions.manage=true;component.tab='products';component.resetProduct();
+    component.product.name='Corte';component.product.price=5000;
+    render();await fixture.whenStable();render();
+    expect(component.product.track_stock).toBe(false);
+    expect(fixture.nativeElement.querySelector('[name="printStation"]')).toBeNull();
+    expect(fixture.nativeElement.querySelector('[name="packagingFee"]')).toBeNull();
+    expect(fixture.nativeElement.querySelector('[name="pm"]')).toBeNull();
+    expect(fixture.nativeElement.querySelector('[name="productKind"]')).not.toBeNull();
+    const mutate=vi.spyOn(component,'mutate').mockResolvedValue({});
+    component.product.print_station='kitchen';component.product.packaging_fee=200;component.product.minimum=3;
+    await component.saveProduct();
+    expect(mutate).toHaveBeenCalledWith('/products',expect.objectContaining({sku:expect.stringMatching(/^SER-/),track_stock:false,minimum:0,packaging_fee:0,print_station:'none'}),'POST');
+    expect(component.notice).toBe('Servicio guardado.');
+  });
+  it('el producto físico del salón activa existencias y aparece en Inventario',async()=>{
+    component.mode='salon';component.data.permissions.manage=true;component.tab='products';component.resetProduct();
+    render();await fixture.whenStable();
+    const selector=fixture.nativeElement.querySelector('select[name="productKind"]') as HTMLSelectElement;
+    selector.selectedIndex=1;selector.dispatchEvent(new Event('change'));render();await fixture.whenStable();render();
+    expect(component.product.track_stock).toBe(true);
+    expect(fixture.nativeElement.querySelector('[name="pm"]')).not.toBeNull();
+    component.product.name='Champú';component.product.minimum=2;
+    const mutate=vi.spyOn(component,'mutate').mockResolvedValue({});
+    await component.saveProduct();
+    expect(mutate).toHaveBeenCalledWith('/products',expect.objectContaining({sku:expect.stringMatching(/^PRO-/),track_stock:true,minimum:2,print_station:'none'}),'POST');
+    component.data.products=[{...product,id:1,name:'Champú'},{...product,id:2,name:'Corte',track_stock:false}];
+    component.tab='inventory';render();await fixture.whenStable();
+    const options=Array.from(fixture.nativeElement.querySelectorAll('select[name="sp"] option') as NodeListOf<HTMLOptionElement>);
+    expect(options.map(o=>o.textContent)).toContain('Champú · 20');
+    expect(options.some(o=>o.textContent?.includes('Corte'))).toBe(false);
+  });
+  it('restaurante y heladería conservan preparación, empaque y valores predeterminados',async()=>{
+    component.data.permissions.manage=true;component.tab='products';
+    for(const mode of ['restaurante','heladeria']){
+      component.mode=mode;component.resetProduct();render();await fixture.whenStable();
+      expect(component.product.print_station).toBe('kitchen');expect(component.product.track_stock).toBe(true);
+      expect(fixture.nativeElement.querySelector('[name="printStation"]')).not.toBeNull();
+      expect(fixture.nativeElement.querySelector('[name="packagingFee"]')).not.toBeNull();
+      expect(fixture.nativeElement.querySelector('[name="productKind"]')).toBeNull();
+    }
+    component.product.sku='REF';component.product.packaging_fee=150;
+    const mutate=vi.spyOn(component,'mutate').mockResolvedValue({});
+    await component.saveProduct();
+    expect(mutate).toHaveBeenCalledWith('/products',expect.objectContaining({sku:'REF',packaging_fee:150,print_station:'kitchen'}),'POST');
+  });
+  it('supermercado y taller ocultan preparación y el taller permite servicios',async()=>{
+    component.data.permissions.manage=true;component.tab='products';
+    for(const mode of ['supermercado','taller']){
+      component.mode=mode;component.resetProduct();render();await fixture.whenStable();
+      expect(component.product.print_station).toBe('none');
+      expect(fixture.nativeElement.querySelector('[name="printStation"]')).toBeNull();
+      expect(fixture.nativeElement.querySelector('[name="packagingFee"]')).toBeNull();
+      expect(component.product.track_stock).toBe(mode==='supermercado');
+      expect(!!fixture.nativeElement.querySelector('[name="productKind"]')).toBe(mode==='taller');
+    }
+  });
+  it('respeta el tipo y código de los artículos vinculados a Zénit',async()=>{
+    component.mode='salon';component.data.permissions.manage=true;component.data.connect={provider:'zenit'};
+    component.data.products=[{...product,sku:'ZENIT-p-1',remote_kind:'product',track_stock:false}];
+    component.tab='products';component.resetProduct();render();await fixture.whenStable();
+    expect(fixture.nativeElement.querySelector('[name="pn"]')).toBeNull();
+    component.editProduct(component.data.products[0]);render();await fixture.whenStable();render();
+    expect(component.serviceItem).toBe(false);
+    expect(fixture.nativeElement.querySelector('[name="productKind"]')).toBeNull();
+    expect((fixture.nativeElement.querySelector('[name="ps"]') as HTMLInputElement).readOnly).toBe(true);
+    const mutate=vi.spyOn(component,'mutate').mockResolvedValue({});
+    await component.saveProduct();
+    expect(mutate).toHaveBeenCalledWith('/products/1',expect.objectContaining({sku:'ZENIT-p-1',track_stock:false,print_station:'none'}),'PUT');
+  });
+
 });
