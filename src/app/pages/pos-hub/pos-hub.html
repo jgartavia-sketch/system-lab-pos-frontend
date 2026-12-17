@@ -75,8 +75,16 @@
         </div>
         <div *ngIf="saleMethod==='credit'" class="sale-payment-details">
           <h3>Venta a crédito</h3>
-          <p class="error" *ngIf="!cartCustomer.customer_id">Seleccioná un cliente registrado para llevar su saldo.</p>
-          <button type="button" *ngIf="!cartCustomer.customer_id" (click)="navigate('customers')" [disabled]="busy">Ir a Clientes</button>
+          <div class="quick-credit-client" *ngIf="!cartCustomer.customer_id">
+            <p>Si el cliente no aparece en la lista, solo escribí su nombre para identificar la cuenta.</p>
+            <label>Nombre del cliente<input name="quickSaleName" [(ngModel)]="saleQuickName" maxlength="160" autocomplete="off" placeholder="Ej. María Rodríguez" [disabled]="busy"></label>
+            <label>Teléfono (opcional)<input name="quickSalePhone" type="tel" [(ngModel)]="saleQuickPhone" maxlength="40" autocomplete="off" [disabled]="busy"></label>
+            <div class="quick-credit-matches" *ngIf="quickMatches(saleQuickName).length">
+              <small>Hay clientes con ese nombre. Seleccioná uno si corresponde a la misma persona.</small>
+              <button type="button" *ngFor="let c of quickMatches(saleQuickName)" (click)="selectQuickExisting(c,'sale')" [disabled]="busy">{{c.name}} · {{c.phone||'Cliente #'+c.id}}</button>
+            </div>
+            <small>Se guardará una ficha básica en el POS al registrar el crédito. No necesita correo ni contraseña.</small>
+          </div>
           <div class="sale-credit-options" role="group" aria-label="Tipo de crédito">
             <button type="button" (click)="chooseSaleCredit('full')" [class.chosen]="saleCreditChoice==='full'" [attr.aria-pressed]="saleCreditChoice==='full'" [disabled]="busy"><strong>Sin pago inicial</strong><small>Queda a deber todo</small></button>
             <button type="button" (click)="chooseSaleCredit('partial')" [class.chosen]="saleCreditChoice==='partial'" [attr.aria-pressed]="saleCreditChoice==='partial'" [disabled]="busy"><strong>Con abono inicial</strong><small>Paga una parte hoy</small></button>
@@ -317,12 +325,19 @@
     <div class="split"><h2>Cobrar #{{paymentOrder.id}}</h2><button type="button" (click)="closePayment()" [disabled]="busy" aria-label="Cerrar">×</button></div>
     <p *ngIf="error" class="error" role="alert">{{error}}</p>
     <p *ngIf="paymentReviewNotice" class="credit-help" role="status">{{paymentReviewNotice}}</p>
-    <app-pos-customer-picker [api]="api" [businessId]="bid" [customers]="data.customers" [loyalty]="!!data.loyalty" [disabled]="busy||(method==='credit'&&!!paymentOrder.external_id)" [(selected)]="paymentCustomer" />
+    <app-pos-customer-picker [api]="api" [businessId]="bid" [customers]="data.customers" [loyalty]="!!data.loyalty" [disabled]="busy||(method==='credit'&&!!paymentOrder.external_id)" [selected]="paymentCustomer" (selectedChange)="setPaymentCustomer($event)" />
     <div class="total"><span>Total confirmado</span><strong>{{money(paymentOrder.total)}}</strong></div>
     <label *ngIf="data.connect?.provider==='zenit'">Número de factura / referencia única<input name="invoiceNumber" maxlength="100" [(ngModel)]="invoiceNumber" [disabled]="busy" placeholder="Vacío: se asigna referencia POS automática"></label>
     <label>Método<select name="method" [(ngModel)]="method" [disabled]="busy"><option value="cash">Efectivo</option><option value="card">Tarjeta</option><option value="sinpe">SINPE</option><option value="transfer">Transferencia</option><option *ngIf="rights.manage" value="credit">Crédito</option></select></label>
     <ng-container *ngIf="method==='credit'">
-      <p class="error" *ngIf="!paymentCustomer.customer_id">Para vender a crédito, seleccioná un cliente. Si no existe, agregalo en Clientes.</p>
+      <div class="quick-credit-client" *ngIf="!paymentCustomer.customer_id && !paymentOrder.external_id">
+        <p>Si no está en la lista, escribí su nombre para identificar la cuenta por cobrar.</p>
+        <label>Nombre del cliente<input name="quickPaymentName" [(ngModel)]="paymentQuickName" required maxlength="160" autocomplete="off" placeholder="Ej. María Rodríguez" [disabled]="busy"></label>
+        <label>Teléfono (opcional)<input name="quickPaymentPhone" type="tel" [(ngModel)]="paymentQuickPhone" maxlength="40" autocomplete="off" [disabled]="busy"></label>
+        <div class="quick-credit-matches" *ngIf="quickMatches(paymentQuickName).length"><small>Hay clientes con ese nombre. Seleccioná uno si corresponde a la misma persona.</small><button type="button" *ngFor="let c of quickMatches(paymentQuickName)" (click)="selectQuickExisting(c,'payment')" [disabled]="busy">{{c.name}} · {{c.phone||'Cliente #'+c.id}}</button></div>
+        <small>La ficha se guarda automáticamente al confirmar el crédito.</small>
+      </div>
+      <p class="error" *ngIf="!paymentCustomer.customer_id && paymentOrder.external_id">Un pedido web debe conservar el cliente original. Revisá su vínculo con el sitio antes de cobrarlo.</p>
       <p class="error" *ngIf="!data.register">Abrí la caja antes de confirmar la venta.</p>
       <h3>Abono inicial</h3>
       <div class="sale-credit-options" role="group" aria-label="Tipo de crédito">

@@ -262,4 +262,53 @@ describe('Interacciones del POS', () => {
     expect(component.directStockIssue).toContain('Existencias insuficientes');
   });
 
+  it('crea una ficha por nombre al confirmar crédito directo sin registro previo',async()=>{
+    directDraft('credit');component.saleQuickName='  María   Rodríguez  ';
+    expect(component.directReady).toBe(true);
+    const request=vi.spyOn(component,'request').mockResolvedValue({id:21,name:'María Rodríguez',phone:'',email:''});
+    const order={id:95,total:1500,revision:1,items:[],customer_id:21,status:'open'};
+    const mutate=vi.spyOn(component,'mutate').mockResolvedValueOnce(order).mockResolvedValueOnce({id:15,paid:0,balance:1500});
+    await component.submitDirectSale();
+    expect(request).toHaveBeenCalledWith('/business/1/customers','POST',{name:'María Rodríguez',phone:'',email:''});
+    expect(mutate.mock.calls[0][1]).toEqual(expect.objectContaining({customer_id:21}));
+    expect(mutate.mock.calls[1]).toEqual(['/orders/95/credit',expect.objectContaining({customer_id:21,initial_payment:{amount:0,method:'cash',reference:''}})]);
+    expect(component.receipt.credit.balance).toBe(1500);
+  });
+  it('crea un cliente rápido desde el cobro de una venta pendiente y conserva el cliente al reintentar',async()=>{
+    component.mode='salon';component.data.permissions.manage=true;
+    component.openPayment({id:96,total:1500,revision:1,items:[],customer_id:null,status:'open'});
+    component.method='credit';component.paymentQuickName='Luis';component.paymentQuickPhone='88888888';
+    component.chooseCredit('partial');component.creditInitial=500;component.creditMethod='sinpe';
+    expect(component.validCredit).toBe(true);
+    const request=vi.spyOn(component,'request').mockResolvedValue({id:22,name:'Luis',phone:'88888888'});
+    const mutate=vi.spyOn(component,'mutate').mockRejectedValueOnce(Error('Respuesta perdida')).mockResolvedValueOnce({id:16,paid:500,balance:1000});
+    await component.pay();
+    const key=component.creditKey;
+    expect(component.paymentCustomer.customer_id).toBe(22);expect(component.paymentOrder.id).toBe(96);
+    await component.pay();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(mutate.mock.calls[1]).toEqual(['/orders/96/credit',expect.objectContaining({customer_id:22,request_key:key,initial_payment:{amount:500,method:'sinpe',reference:''}})]);
+  });
+  it('no duplica una ficha si aparece después de una respuesta incierta al crearla',async()=>{
+    directDraft('credit');component.saleQuickName='Sandra';
+    const request=vi.spyOn(component,'request').mockRejectedValueOnce(Error('Timeout'));
+    const existing={id:23,name:'Sandra',phone:'',email:''};
+    vi.spyOn(component,'refresh').mockImplementation(async()=>{component.data.customers=[existing];});
+    const mutate=vi.spyOn(component,'mutate');
+    await component.submitDirectSale();
+    expect(mutate).not.toHaveBeenCalled();expect(component.quickMatches('sandra')).toEqual([existing]);
+    await component.submitDirectSale();
+    expect(request).toHaveBeenCalledTimes(1);expect(mutate).not.toHaveBeenCalled();
+    component.selectQuickExisting(existing,'sale');
+    mutate.mockResolvedValueOnce({id:97,total:1500,revision:1,items:[],customer_id:23}).mockResolvedValueOnce({id:17,paid:0,balance:1500});
+    await component.submitDirectSale();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(mutate.mock.calls[1][1]).toEqual(expect.objectContaining({customer_id:23}));
+  });
+  it('exige un nombre no vacío e impide sustituir el cliente de un pedido web',()=>{
+    directDraft('credit');component.saleQuickName='   ';expect(component.directReady).toBe(false);
+    component.openPayment({id:98,total:1500,revision:1,external_id:'WEB-1',customer_id:null});
+    component.method='credit';component.paymentQuickName='Cliente nuevo';expect(component.validCredit).toBe(false);
+  });
+
 });

@@ -32,6 +32,8 @@ export class PosHub implements OnInit, OnDestroy {
   paymentOrder:any=null; invoiceNumber=''; method='cash'; received=0; receipt:any=null;
   creditKey=crypto.randomUUID();creditInitial=0;creditMethod='cash';creditReference='';creditDue='';creditOrderId=0;
   creditChoice:'full'|'partial'='full';paymentReviewNotice='';
+  saleQuickName='';saleQuickPhone='';paymentQuickName='';paymentQuickPhone='';
+  private quickCustomerAttempt:{bid:number;name:string;phone:string;knownIds:number[]}|null=null;
   saleMethod='';saleCash:number|null=null;saleCreditChoice:'full'|'partial'='full';saleInitial:number|null=null;saleCreditMethod='cash';saleDue='';saleCreditReference='';saleInvoice='';
   readonly saleMethods=[{id:'cash',label:'Efectivo'},{id:'card',label:'Tarjeta'},{id:'sinpe',label:'SINPE'},{id:'credit',label:'A crédito'},{id:'transfer',label:'Transferencia'}];
   tableSession:string|null=null;tablePanel=0;tablePanelSession:string|null=null;splitOrder:any=null;
@@ -65,22 +67,69 @@ export class PosHub implements OnInit, OnDestroy {
     return '';
   }
   canDirectAdd(p:any){return !this.busy&&p.active&&(!p.track_stock||Number(p.stock)>Number(this.cart.find(i=>i.product_id===p.id)?.quantity||0));}
+  private cleanQuickName(value:string){return String(value||'').trim().replace(/\s+/g,' ');}
+  private quickNameKey(value:string){return this.cleanQuickName(value).normalize('NFKC').toLocaleLowerCase('es');}
+  validQuickIdentity(name:string,phone:string){
+    const clean=this.cleanQuickName(name);return clean.length>0&&clean.length<=160&&String(phone||'').trim().length<=40;
+  }
+  quickMatches(name:string){
+    const key=this.quickNameKey(name);
+    return key?(this.data?.customers||[]).filter((c:any)=>this.quickNameKey(c.name)===key).slice(0,6):[];
+  }
+  selectQuickExisting(c:any,target:'sale'|'payment'){
+    const selected:BillCustomer={customer_id:c.id,loyalty_code:this.data?.loyalty&&c.remote_id?c.remote_id:null,loyalty_name:c.name};
+    if(target==='sale')this.setCartCustomer(selected);else if(!this.paymentOrder?.external_id)this.setPaymentCustomer(selected);
+  }
+  setPaymentCustomer(customer:BillCustomer){
+    this.paymentCustomer=customer;
+    if(customer.customer_id){this.paymentQuickName='';this.paymentQuickPhone='';this.quickCustomerAttempt=null;}
+  }
+  private async createQuickCreditCustomer(name:string,phone:string):Promise<BillCustomer>{
+    if(!this.validQuickIdentity(name,phone))throw Error('Escribí un nombre válido para identificar la cuenta por cobrar.');
+    const bid=this.bid,clean=this.cleanQuickName(name),contact=String(phone||'').trim();
+    // If the previous POST had an uncertain response, refresh before retrying.
+    // Never automatically merge customers who merely share a name.
+    const attempt=this.quickCustomerAttempt;
+    if(attempt?.bid===bid&&this.quickNameKey(attempt.name)===this.quickNameKey(clean)&&attempt.phone===contact){
+      await this.refresh();
+      if(this.bid!==bid||!this.data)throw Error('El negocio cambió. Revisá la venta.');
+      const found=(this.data.customers||[]).some((c:any)=>!attempt.knownIds.includes(Number(c.id))&&this.quickNameKey(c.name)===this.quickNameKey(clean)&&String(c.phone||'').trim()===contact);
+      if(found)throw Error('Apareció un cliente con ese nombre después del intento anterior. Seleccioná su ficha antes de continuar; si es otra persona, agregá un teléfono para distinguirla.');
+    }
+    this.quickCustomerAttempt={bid,name:clean,phone:contact,knownIds:(this.data?.customers||[]).map((c:any)=>Number(c.id))};
+    try{
+      const customer=await this.request(this.path('/customers'),'POST',{name:clean,phone:contact,email:''});
+      if(this.bid!==bid||!this.data)throw Error('El negocio cambió antes de confirmar el cliente.');
+      if(!Number.isSafeInteger(Number(customer?.id))||Number(customer.id)<=0)throw Error('El servidor no devolvió el identificador del cliente.');
+      const id=Number(customer.id);
+      this.data.customers=[...(this.data.customers||[]).filter((c:any)=>Number(c.id)!==id),{...customer,id}];
+      this.quickCustomerAttempt=null;
+      return {customer_id:id,loyalty_code:null,loyalty_name:customer.name||clean};
+    }catch(e:any){
+      if(this.bid===bid&&this.data){try{await this.refresh();}catch{}}
+      throw Error('No se pudo confirmar el cliente nuevo. Revisá si aparece en la lista antes de reintentar. '+(e.message||''));
+    }
+  }
   private validMoney(value:number){return Number.isFinite(value)&&value>=0&&Math.abs(value*100-Math.round(value*100))<.000001;}
   get directReady(){
     if(!this.rights.pay||!this.data?.register||!this.cart.length||this.busy||this.paymentOrder||!this.salePaymentOptions.some(m=>m.id===this.saleMethod))return false;
     if(this.directStockIssue||this.cart.some(i=>!Number.isFinite(+i.quantity)||+i.quantity<=0||+i.quantity>999999||!this.validMoney(+i.price))||!this.validMoney(this.directTotal))return false;
     if(this.needsApproval&&(this.adjustmentReason.trim().length<3||(!this.rights.manage&&(!this.approvalEmail.trim()||!this.approvalPin))))return false;
     if(this.saleMethod==='cash')return this.validMoney(this.directReceived)&&this.directReceived>=this.directTotal;
-    if(this.saleMethod==='credit')return this.rights.manage&&!!this.cartCustomer.customer_id&&this.directTotal>0&&this.validMoney(this.directInitial)&&this.directBalance>0&&(this.saleCreditChoice==='full'||(this.saleInitial!==null&&this.directInitial>0))&&(!this.saleDue||this.saleDue>=this.today());
+    if(this.saleMethod==='credit')return this.rights.manage&&(!!this.cartCustomer.customer_id||(!this.externalOrderId&&this.validQuickIdentity(this.saleQuickName,this.saleQuickPhone)))&&this.directTotal>0&&this.validMoney(this.directInitial)&&this.directBalance>0&&(this.saleCreditChoice==='full'||(this.saleInitial!==null&&this.directInitial>0))&&(!this.saleDue||this.saleDue>=this.today());
     return true;
   }
   selectSaleMethod(method:string){if(this.salePaymentOptions.some(m=>m.id===method))this.saleMethod=method;}
   chooseSaleCredit(choice:'full'|'partial'){if(this.saleCreditChoice!==choice){this.saleCreditChoice=choice;this.saleInitial=null;}}
   chooseCredit(choice:'full'|'partial'){if(this.creditChoice!==choice||choice==='full'){this.creditChoice=choice;this.creditInitial=0;}}
-  resetDirectSale(){this.saleMethod='';this.saleCash=null;this.saleCreditChoice='full';this.saleInitial=null;this.saleCreditMethod='cash';this.saleDue='';this.saleCreditReference='';this.saleInvoice='';}
+  resetDirectSale(){this.saleQuickName='';this.saleQuickPhone='';this.saleMethod='';this.saleCash=null;this.saleCreditChoice='full';this.saleInitial=null;this.saleCreditMethod='cash';this.saleDue='';this.saleCreditReference='';this.saleInvoice='';}
   async submitDirectSale(){
     if(this.busy)return;
     if(!this.directReady){this.error='Revisá los artículos, la caja y la forma de pago antes de registrar la venta.';return;}
+    if(this.saleMethod==='credit'&&!this.cartCustomer.customer_id){
+      await this.run(async()=>{this.setCartCustomer(await this.createQuickCreditCustomer(this.saleQuickName,this.saleQuickPhone));});
+      if(!this.cartCustomer.customer_id||!this.directReady)return;
+    }
     // Preserve the chosen payment before saveOrder clears the draft. The existing
     // order and credit identifiers remain the retry boundary after server confirmation.
     const draft={method:this.saleMethod,received:this.saleMethod==='cash'?this.directReceived:this.directTotal,total:this.directTotal,choice:this.saleCreditChoice,initial:this.directInitial,creditMethod:this.saleCreditMethod,due:this.saleDue,reference:this.saleCreditReference,invoice:this.saleInvoice};
@@ -197,7 +246,7 @@ export class PosHub implements OnInit, OnDestroy {
   get tableBills(){return (this.data?.orders||[]).filter((o:any)=>o.table_number===this.tablePanel&&o.status!=='split'&&(this.tablePanelSession?o.table_session===this.tablePanelSession:['open','queued','preparing','ready'].includes(o.status))).sort((a:any,b:any)=>a.id-b.id);}
   useTable(n:number){const orders=this.tablePending(n);if(!orders.length){this.startTableAccount(n);return;}this.tablePanel=n;this.tablePanelSession=orders[0].table_session||null;}
   startTableAccount(n:number){if(this.cart.length&&!confirm('¿Descartar el pedido sin guardar y abrir otra cuenta?'))return;const pending=this.tablePending(n);const session=pending[0]?.table_session||null;const count=session?(this.data?.orders||[]).filter((o:any)=>o.table_number===n&&o.table_session===session&&o.status!=='split').length:pending.length;this.resetCart();this.tableNumber=n;this.tableSession=session;this.label=`Mesa ${n} · Cuenta ${count+1}`;this.tablePanel=0;this.tab='sale';}
-  setCartCustomer(customer:BillCustomer){this.cartCustomer=customer;this.customerId=customer.customer_id;}
+  setCartCustomer(customer:BillCustomer){this.cartCustomer=customer;this.customerId=customer.customer_id;if(customer.customer_id){this.saleQuickName='';this.saleQuickPhone='';this.quickCustomerAttempt=null;}}
   canSplit(o:any){return this.rights.sell&&o.table_number&&!o.external_id&&['open','queued','preparing','ready'].includes(o.status);}
   openSplit(o:any){this.tablePanel=0;this.paymentOrder=null;this.splitOrder=o;}
   async splitCompleted(result:any){const source=this.splitOrder;this.splitOrder=null;await this.run(async()=>{await this.refresh();this.tablePanel=source.table_number;this.tablePanelSession=this.tablePending(source.table_number)[0]?.table_session||source.table_session;this.notice=`Cuenta separada en ${result.accounts.length} cuentas. Ya podés cobrar cada una.`;});}
@@ -262,14 +311,18 @@ export class PosHub implements OnInit, OnDestroy {
     this.cd.detectChanges();
   }
 
-  openPayment(o:any){this.paymentReviewNotice='';this.error='';this.tablePanel=0;this.paymentCustomer={customer_id:o.customer_id||null,loyalty_code:o.loyalty_code||null,loyalty_name:o.loyalty_name};this.invoiceNumber=o.invoice_number||'';this.paymentOrder=o;this.method='cash';this.received=+o.total;this.creditKey=crypto.randomUUID();this.creditChoice='full';this.creditInitial=0;this.creditMethod='cash';this.creditReference='';this.creditDue='';}
+  openPayment(o:any){this.paymentQuickName='';this.paymentQuickPhone='';this.paymentReviewNotice='';this.error='';this.tablePanel=0;this.paymentCustomer={customer_id:o.customer_id||null,loyalty_code:o.loyalty_code||null,loyalty_name:o.loyalty_name};this.invoiceNumber=o.invoice_number||'';this.paymentOrder=o;this.method='cash';this.received=+o.total;this.creditKey=crypto.randomUUID();this.creditChoice='full';this.creditInitial=0;this.creditMethod='cash';this.creditReference='';this.creditDue='';}
   get creditBalance(){return Math.round((+(this.paymentOrder?.total||0)-(+this.creditInitial||0))*100)/100;}
-  get validCredit(){const value=+this.creditInitial;return this.rights.manage&&!!this.paymentCustomer.customer_id&&!!this.data?.register&&Number.isFinite(value)&&value>=0&&this.creditInitial!==null&&Math.abs(value*100-Math.round(value*100))<.000001&&this.creditBalance>0&&(this.creditChoice==='full'||value>0)&&(!this.creditDue||this.creditDue>=this.today());}
+  get validCredit(){const value=+this.creditInitial;return this.rights.manage&&(!!this.paymentCustomer.customer_id||(!this.paymentOrder?.external_id&&this.validQuickIdentity(this.paymentQuickName,this.paymentQuickPhone)))&&!!this.data?.register&&Number.isFinite(value)&&value>=0&&this.creditInitial!==null&&Math.abs(value*100-Math.round(value*100))<.000001&&this.creditBalance>0&&(this.creditChoice==='full'||value>0)&&(!this.creditDue||this.creditDue>=this.today());}
   viewCredit(o:any){this.receipt=null;this.creditOrderId=o.id;this.tab='credit';this.menuOpen=false;}
   async pay(){await this.run(async()=>{
     if(this.method==='credit'){
-      if(!this.validCredit)throw Error('Elegí un cliente, abrí la caja y revisá el abono inicial y la fecha de pago.');
+      if(!this.validCredit)throw Error('Elegí un cliente o escribí su nombre, abrí la caja y revisá el abono inicial y la fecha de pago.');
       const sale=this.paymentOrder;
+      if(!this.paymentCustomer.customer_id){
+        this.setPaymentCustomer(await this.createQuickCreditCustomer(this.paymentQuickName,this.paymentQuickPhone));
+        if(this.paymentOrder?.id!==sale.id||!this.validCredit)throw Error('Revisá la cuenta antes de confirmar el crédito.');
+      }
       const credit=await this.mutate('/orders/'+sale.id+'/credit',{request_key:this.creditKey,expected_revision:sale.revision||null,customer_id:this.paymentCustomer.customer_id,invoice_number:this.invoiceNumber,due_date:this.creditDue||null,initial_payment:{amount:+this.creditInitial,method:this.creditMethod,reference:this.creditReference}});
       this.paymentOrder=null;
       this.receipt={...sale,status:'paid',payment_method:'credit',customer_id:this.paymentCustomer.customer_id,paid_at:credit.created_at||sale.paid_at,...this.data.orders.find((o:any)=>o.id===sale.id),credit};
