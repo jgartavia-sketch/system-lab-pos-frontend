@@ -34,7 +34,9 @@ export class PosCredit implements OnChanges, OnDestroy {
   get pendingCount(){return this.data.accounts.filter((c:any)=>c.status!=='voided'&&+c.balance>0).length;}
   money(v:any){return new Intl.NumberFormat('es-CR',{style:'currency',currency:'CRC'}).format(+v||0);}
   customer(c:any){return c.customer_name||this.customers.find(x=>x.id===c.customer_id)?.name||`Cliente #${c.customer_id}`;}
-  date(v:string){return new Date(v.endsWith('Z')||/[+-]\d\d:\d\d$/.test(v)?v:v+'Z').toLocaleString('es-CR',{timeZone:'America/Costa_Rica'});}
+  date(v:string|null|undefined){if(!v)return '—';const d=new Date(v.endsWith('Z')||/[+-]\d\d:\d\d$/.test(v)?v:v+'Z');return Number.isNaN(d.getTime())?'—':d.toLocaleString('es-CR',{timeZone:'America/Costa_Rica'});}
+  activePayments(c:any){return (c.payments||[]).filter((p:any)=>!p.voided_at);}
+  lastPayment(c:any){const rows=this.activePayments(c);return rows[rows.length-1];}
   due(v:string|null){return v?v.split('-').reverse().join('/'):'Sin fecha límite';}
   method(s:string){return ({cash:'Efectivo',card:'Tarjeta',sinpe:'SINPE',transfer:'Transferencia'} as any)[s]||s;}
   state(s:string){return ({pending:'Pendiente',partial:'Con abonos',paid:'Saldada',overdue:'Vencida',voided:'Anulada'} as any)[s]||s;}

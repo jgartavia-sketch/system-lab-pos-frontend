@@ -31,6 +31,9 @@ export class PosHub implements OnInit, OnDestroy {
   stockForm:any={request_key:crypto.randomUUID(),product_id:0,kind:'entry',quantity:0,reason:''}; cashAmount=0; cashForm:any={kind:'expense',amount:0,reason:''};
   paymentOrder:any=null; invoiceNumber=''; method='cash'; received=0; receipt:any=null;
   creditKey=crypto.randomUUID();creditInitial=0;creditMethod='cash';creditReference='';creditDue='';creditOrderId=0;
+  creditChoice:'full'|'partial'='full';paymentReviewNotice='';
+  saleMethod='';saleCash:number|null=null;saleCreditChoice:'full'|'partial'='full';saleInitial:number|null=null;saleCreditMethod='cash';saleDue='';saleCreditReference='';saleInvoice='';
+  readonly saleMethods=[{id:'cash',label:'Efectivo'},{id:'card',label:'Tarjeta'},{id:'sinpe',label:'SINPE'},{id:'credit',label:'A crédito'},{id:'transfer',label:'Transferencia'}];
   tableSession:string|null=null;tablePanel=0;tablePanelSession:string|null=null;splitOrder:any=null;
   cartCustomer:BillCustomer={customer_id:null,loyalty_code:null};
   paymentCustomer:BillCustomer={customer_id:null,loyalty_code:null};
@@ -47,6 +50,52 @@ export class PosHub implements OnInit, OnDestroy {
   constructor(private route:ActivatedRoute,private router:Router,private cd:ChangeDetectorRef,public printAgent:PrintAgentService){}
 
   today(){return posDay(new Date());}
+  get simpleSale(){return ['salon','taller','supermercado'].includes(this.mode);}
+  get directTotal(){return Math.round(this.estimatedTotal*100)/100;}
+  get directReceived(){return this.saleCash===null?this.directTotal:Number(this.saleCash);}
+  get directInitial(){return this.saleCreditChoice==='full'?0:Number(this.saleInitial);}
+  get directBalance(){return Math.round((this.directTotal-this.directInitial)*100)/100;}
+  get salePaymentOptions(){return this.saleMethods.filter(m=>m.id!=='credit'||this.rights.manage);}
+  get directStockIssue(){
+    for(const i of this.cart){
+      const p=this.data?.products?.find((item:any)=>item.id===i.product_id);
+      if(!p||!p.active)return 'Un artículo ya no está disponible: '+i.name;
+      if(p.track_stock&&Number(i.quantity)>Number(p.stock))return 'Existencias insuficientes: '+i.name;
+    }
+    return '';
+  }
+  canDirectAdd(p:any){return !this.busy&&p.active&&(!p.track_stock||Number(p.stock)>Number(this.cart.find(i=>i.product_id===p.id)?.quantity||0));}
+  private validMoney(value:number){return Number.isFinite(value)&&value>=0&&Math.abs(value*100-Math.round(value*100))<.000001;}
+  get directReady(){
+    if(!this.rights.pay||!this.data?.register||!this.cart.length||this.busy||this.paymentOrder||!this.salePaymentOptions.some(m=>m.id===this.saleMethod))return false;
+    if(this.directStockIssue||this.cart.some(i=>!Number.isFinite(+i.quantity)||+i.quantity<=0||+i.quantity>999999||!this.validMoney(+i.price))||!this.validMoney(this.directTotal))return false;
+    if(this.needsApproval&&(this.adjustmentReason.trim().length<3||(!this.rights.manage&&(!this.approvalEmail.trim()||!this.approvalPin))))return false;
+    if(this.saleMethod==='cash')return this.validMoney(this.directReceived)&&this.directReceived>=this.directTotal;
+    if(this.saleMethod==='credit')return this.rights.manage&&!!this.cartCustomer.customer_id&&this.directTotal>0&&this.validMoney(this.directInitial)&&this.directBalance>0&&(this.saleCreditChoice==='full'||(this.saleInitial!==null&&this.directInitial>0))&&(!this.saleDue||this.saleDue>=this.today());
+    return true;
+  }
+  selectSaleMethod(method:string){if(this.salePaymentOptions.some(m=>m.id===method))this.saleMethod=method;}
+  chooseSaleCredit(choice:'full'|'partial'){if(this.saleCreditChoice!==choice){this.saleCreditChoice=choice;this.saleInitial=null;}}
+  chooseCredit(choice:'full'|'partial'){if(this.creditChoice!==choice||choice==='full'){this.creditChoice=choice;this.creditInitial=0;}}
+  resetDirectSale(){this.saleMethod='';this.saleCash=null;this.saleCreditChoice='full';this.saleInitial=null;this.saleCreditMethod='cash';this.saleDue='';this.saleCreditReference='';this.saleInvoice='';}
+  async submitDirectSale(){
+    if(this.busy)return;
+    if(!this.directReady){this.error='Revisá los artículos, la caja y la forma de pago antes de registrar la venta.';return;}
+    // Preserve the chosen payment before saveOrder clears the draft. The existing
+    // order and credit identifiers remain the retry boundary after server confirmation.
+    const draft={method:this.saleMethod,received:this.saleMethod==='cash'?this.directReceived:this.directTotal,total:this.directTotal,choice:this.saleCreditChoice,initial:this.directInitial,creditMethod:this.saleCreditMethod,due:this.saleDue,reference:this.saleCreditReference,invoice:this.saleInvoice};
+    await this.saveOrder(true);
+    if(!this.paymentOrder)return;
+    this.method=draft.method;this.received=draft.received;this.creditChoice=draft.choice;this.creditInitial=draft.initial;this.creditMethod=draft.creditMethod;this.creditDue=draft.due;this.creditReference=draft.reference;
+    if(draft.invoice.trim())this.invoiceNumber=draft.invoice;
+    this.tab='sale';
+    if(Math.round(Number(this.paymentOrder.total)*100)!==Math.round(draft.total*100)){
+      this.paymentReviewNotice='El total confirmado por el servidor es distinto al estimado. Revisá el importe antes de confirmar el cobro.';this.notice=this.paymentReviewNotice;
+      this.cd.detectChanges();return;
+    }
+    await this.pay();
+  }
+  closePayment(){const id=this.paymentOrder?.id;this.paymentOrder=null;if(id&&this.simpleSale){this.notice='Consultá el estado de la venta #'+id+' en Ventas y pendientes antes de volver a cobrarla.';}}
   get preparationCatalog(){return ['restaurante','heladeria'].includes(this.mode);}
   get serviceCatalog(){return ['salon','taller'].includes(this.mode);}
   get linkedCatalog(){return this.data?.connect?.provider==='zenit';}
@@ -97,7 +146,7 @@ export class PosHub implements OnInit, OnDestroy {
     if(t[0]==='cash')return this.rights.cash;
     if(['sale','customers','appointments'].includes(t[0]))return this.rights.sell;
     return true;
-  }).map(t=>t[0]==='dashboard'&&this.rights.manage?['dashboard','Panel administrativo']:t[0]==='appointments'&&this.tableReservations?['appointments','Reservaciones']:t[0]==='products'&&this.serviceCatalog?['products','Productos y servicios']:t);}
+  }).map(t=>t[0]==='dashboard'&&this.rights.manage?['dashboard','Panel administrativo']:t[0]==='appointments'&&this.tableReservations?['appointments','Reservaciones']:t[0]==='products'&&this.serviceCatalog?['products','Productos y servicios']:t[0]==='orders'&&this.simpleSale?['orders','Ventas y pendientes']:t);}
   get tableReservations(){return this.mode==='restaurante';}
   get agenda(){return appointmentOverview(this.data?.appointments||[],this.today());}
   appointmentTime(value:string){return posDate(value).toLocaleTimeString('es-CR',{timeZone:'America/Costa_Rica',hour:'2-digit',minute:'2-digit'});}
@@ -118,7 +167,7 @@ export class PosHub implements OnInit, OnDestroy {
   fulfillmentName(value:string){return ({dine_in:'En el local',pickup:'Para llevar',express:'Express'} as Record<string,string>)[value]||value;}
   sourceName(value:string){return ({pos:'Mostrador / POS',website:'Sitio web',whatsapp:'WhatsApp directo'} as Record<string,string>)[value]||'Mostrador / POS';}
   async refreshFinance(){await this.run(async()=>{await this.refresh();});}
-  async importedOrder(order:any){const keepCart=!!this.cart.length;if(keepCart)this.tab='orders';else this.edit(order);await this.refreshFinance();this.notice='Pedido del sitio importado #'+order.id+(keepCart?'. Tu carrito anterior se conserva en Nueva venta.':'. Revisá sus datos antes de cobrar o enviarlo a cocina.');this.cd.detectChanges();}
+  async importedOrder(order:any){const keepCart=!!this.cart.length;const linkedSale=this.simpleSale&&this.linkedCatalog&&!!order.external_id;if(keepCart||linkedSale)this.tab='orders';else this.edit(order);await this.refreshFinance();this.notice='Pedido del sitio importado #'+order.id+(keepCart?'. Tu carrito anterior se conserva en Nueva venta.':linkedSale?'. Podés cobrarlo desde Ventas y pendientes.':'. Revisá sus datos antes de cobrar o enviarlo a cocina.');this.cd.detectChanges();}
   get totalLabel(){return this.mode==='taller'?'Orden de trabajo':this.mode==='salon'?'Servicio / venta':'Pedido';}
   money(v:any){return new Intl.NumberFormat('es-CR',{style:'currency',currency:'CRC'}).format(Number(v||0));}
   date(v:string){return v?posDate(v).toLocaleString('es-CR',{timeZone:'America/Costa_Rica'}):'—';}
@@ -140,9 +189,9 @@ export class PosHub implements OnInit, OnDestroy {
   changeQuantity(item:any,direction:-1|1,event?:Event){event?.preventDefault();item.quantity=stepQuantity(item.quantity,direction);}
   scrollKitchen(track:HTMLElement,direction:-1|1){const card=track.querySelector<HTMLElement>('.kitchen-card');track.scrollBy({left:direction*((card?.offsetWidth||track.clientWidth)+16),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});}
   kitchenKey(event:KeyboardEvent,track:HTMLElement){if(event.target!==event.currentTarget)return;if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();this.scrollKitchen(track,event.key==='ArrowLeft'?-1:1);}}
-  add(p:any){this.onScroll();const existing=this.cart.find(i=>i.product_id===p.id);if(existing)existing.quantity=+existing.quantity+1;else this.cart.push({product_id:p.id,name:p.name,price:p.price,tax_rate:p.tax_rate,quantity:1});}
+  add(p:any){if(this.simpleSale&&!this.canDirectAdd(p)){this.error='No hay más existencias disponibles de '+p.name+'.';return;}this.onScroll();const existing=this.cart.find(i=>i.product_id===p.id);if(existing)existing.quantity=+existing.quantity+1;else this.cart.push({product_id:p.id,name:p.name,price:p.price,tax_rate:p.tax_rate,quantity:1});}
   scan(){const p=this.products.find((p:any)=>p.sku===this.search);if(p){this.add(p);this.search='';}}
-  resetCart(){this.cartKey=crypto.randomUUID();this.cart=[];this.label='Mostrador';this.tableNumber=null;this.tableSession=null;this.customerId=null;this.cartCustomer={customer_id:null,loyalty_code:null};this.notes='';this.discount=0;this.sourceChannel='pos';this.fulfillment='dine_in';this.externalOrderId='';this.editingOrder=0;this.approvalEmail='';this.approvalPin='';this.adjustmentReason='';}
+  resetCart(){this.resetDirectSale();this.cartKey=crypto.randomUUID();this.cart=[];this.label='Mostrador';this.tableNumber=null;this.tableSession=null;this.customerId=null;this.cartCustomer={customer_id:null,loyalty_code:null};this.notes='';this.discount=0;this.sourceChannel='pos';this.fulfillment='dine_in';this.externalOrderId='';this.editingOrder=0;this.approvalEmail='';this.approvalPin='';this.adjustmentReason='';}
   tablePending(n:number){return this.pending.filter((o:any)=>o.table_number===n);}
   tableBalance(n:number){return this.tablePending(n).reduce((sum:number,o:any)=>sum+(+o.total||0),0);}
   get tableBills(){return (this.data?.orders||[]).filter((o:any)=>o.table_number===this.tablePanel&&o.status!=='split'&&(this.tablePanelSession?o.table_session===this.tablePanelSession:['open','queued','preparing','ready'].includes(o.status))).sort((a:any,b:any)=>a.id-b.id);}
@@ -155,7 +204,7 @@ export class PosHub implements OnInit, OnDestroy {
   loyaltyMessage(o:any){const name=o.loyalty_name||'el cliente';return o.loyalty_status==='credited'?`${o.loyalty_points||0} puntos acreditados a ${name}`:o.loyalty_status==='pending'?`Puntos de ${name} pendientes de sincronizar`:o.loyalty_status==='void_pending'?'Reversión de puntos pendiente':o.loyalty_status==='reversed'?`${o.loyalty_points||0} puntos revertidos`:'';}
   async retryLoyalty(o:any){await this.run(async()=>{const updated=await this.mutate('/loyalty/retry',{order_id:o.id});if(this.receipt?.id===o.id)this.receipt=updated;this.notice=this.loyaltyMessage(updated);});}
   occupied(n:number){return this.pending.some((o:any)=>o.table_number===n);}
-  edit(o:any){if(!['open','queued'].includes(o.status)||o.split_parent_id){this.tab='orders';return;}this.tablePanel=0;this.editingOrder=o.id;this.editingRevision=o.revision;this.sourceChannel=o.source_channel||'pos';this.fulfillment=o.fulfillment||'dine_in';this.externalOrderId=o.external_id||'';this.cart=o.items.map((i:any)=>({...i,quantity:+i.quantity}));this.label=o.label;this.tableNumber=o.table_number;this.tableSession=o.table_session||null;this.customerId=o.customer_id;this.cartCustomer={customer_id:o.customer_id||null,loyalty_code:o.loyalty_code||null,loyalty_name:o.loyalty_name};this.notes=o.notes;this.discount=+o.discount;this.tab='sale';}
+  edit(o:any){if(!['open','queued'].includes(o.status)||o.split_parent_id){this.tab='orders';return;}this.resetDirectSale();this.tablePanel=0;this.editingOrder=o.id;this.editingRevision=o.revision;this.sourceChannel=o.source_channel||'pos';this.fulfillment=o.fulfillment||'dine_in';this.externalOrderId=o.external_id||'';this.cart=o.items.map((i:any)=>({...i,quantity:+i.quantity}));this.label=o.label;this.tableNumber=o.table_number;this.tableSession=o.table_session||null;this.customerId=o.customer_id;this.cartCustomer={customer_id:o.customer_id||null,loyalty_code:o.loyalty_code||null,loyalty_name:o.loyalty_name};this.notes=o.notes;this.discount=+o.discount;this.tab='sale';}
 
   async saveOrder(checkout=false,sendKitchen=false){
     await this.run(async()=>{
@@ -181,7 +230,7 @@ export class PosHub implements OnInit, OnDestroy {
       const o=await this.mutate('/orders'+(this.editingOrder?'/'+this.editingOrder:''),body,this.editingOrder?'PUT':'POST');
       this.resetCart();
       this.tab='orders';
-      this.notice=(sendKitchen?'Comanda enviada a cocina #':'Pedido guardado #')+o.id;
+      this.notice=(sendKitchen?'Comanda enviada a cocina #':this.simpleSale?'Venta pendiente #':'Pedido guardado #')+o.id;
       if(sendKitchen)this.queueComandaPrint(o);
       if(checkout)this.openPayment(o);
     });
@@ -213,9 +262,9 @@ export class PosHub implements OnInit, OnDestroy {
     this.cd.detectChanges();
   }
 
-  openPayment(o:any){this.error='';this.tablePanel=0;this.paymentCustomer={customer_id:o.customer_id||null,loyalty_code:o.loyalty_code||null,loyalty_name:o.loyalty_name};this.invoiceNumber=o.invoice_number||'';this.paymentOrder=o;this.method='cash';this.received=+o.total;this.creditKey=crypto.randomUUID();this.creditInitial=0;this.creditMethod='cash';this.creditReference='';this.creditDue='';}
+  openPayment(o:any){this.paymentReviewNotice='';this.error='';this.tablePanel=0;this.paymentCustomer={customer_id:o.customer_id||null,loyalty_code:o.loyalty_code||null,loyalty_name:o.loyalty_name};this.invoiceNumber=o.invoice_number||'';this.paymentOrder=o;this.method='cash';this.received=+o.total;this.creditKey=crypto.randomUUID();this.creditChoice='full';this.creditInitial=0;this.creditMethod='cash';this.creditReference='';this.creditDue='';}
   get creditBalance(){return Math.round((+(this.paymentOrder?.total||0)-(+this.creditInitial||0))*100)/100;}
-  get validCredit(){const value=+this.creditInitial;return this.rights.manage&&!!this.paymentCustomer.customer_id&&!!this.data?.register&&Number.isFinite(value)&&value>=0&&this.creditInitial!==null&&Math.abs(value*100-Math.round(value*100))<.000001&&this.creditBalance>0&&(!this.creditDue||this.creditDue>=this.today());}
+  get validCredit(){const value=+this.creditInitial;return this.rights.manage&&!!this.paymentCustomer.customer_id&&!!this.data?.register&&Number.isFinite(value)&&value>=0&&this.creditInitial!==null&&Math.abs(value*100-Math.round(value*100))<.000001&&this.creditBalance>0&&(this.creditChoice==='full'||value>0)&&(!this.creditDue||this.creditDue>=this.today());}
   viewCredit(o:any){this.receipt=null;this.creditOrderId=o.id;this.tab='credit';this.menuOpen=false;}
   async pay(){await this.run(async()=>{
     if(this.method==='credit'){
@@ -223,7 +272,7 @@ export class PosHub implements OnInit, OnDestroy {
       const sale=this.paymentOrder;
       const credit=await this.mutate('/orders/'+sale.id+'/credit',{request_key:this.creditKey,expected_revision:sale.revision||null,customer_id:this.paymentCustomer.customer_id,invoice_number:this.invoiceNumber,due_date:this.creditDue||null,initial_payment:{amount:+this.creditInitial,method:this.creditMethod,reference:this.creditReference}});
       this.paymentOrder=null;
-      this.receipt={...(this.data.orders.find((o:any)=>o.id===sale.id)||sale),credit};
+      this.receipt={...sale,status:'paid',payment_method:'credit',customer_id:this.paymentCustomer.customer_id,paid_at:credit.created_at||sale.paid_at,...this.data.orders.find((o:any)=>o.id===sale.id),credit};
       this.notice=`Venta #${sale.id} a crédito. Abonado ${this.money(credit.paid)}. Saldo pendiente ${this.money(credit.balance)}. Los próximos pagos se registran en Cuentas por cobrar.`;
       return;
     }

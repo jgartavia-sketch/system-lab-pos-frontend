@@ -190,4 +190,76 @@ describe('Interacciones del POS', () => {
     expect(mutate).toHaveBeenCalledWith('/products/1',expect.objectContaining({sku:'ZENIT-p-1',track_stock:false,print_station:'none'}),'PUT');
   });
 
+  function directDraft(method:string){
+    component.mode='salon';component.tab='sale';component.data.permissions.manage=true;
+    component.data.products=[{...product,tax_rate:0}];
+    component.resetCart();component.add(component.data.products[0]);component.selectSaleMethod(method);
+  }
+  it('muestra un catálogo directo y formas de pago sin campos operativos de restaurante',async()=>{
+    directDraft('sinpe');render();await fixture.whenStable();render();
+    const sale=fixture.nativeElement.querySelector('.simple-sale');
+    expect(sale).not.toBeNull();expect(sale.querySelector('.category-accordions')).toBeNull();
+    expect(sale.textContent).toContain('Total a cobrar');
+    expect(sale.textContent).toContain('Registrar venta');
+    expect(sale.querySelector('.sale-pay-methods').textContent).toContain('A crédito');
+    expect(fixture.nativeElement.querySelector('.sale-layout')).toBeNull();
+    component.mode='restaurante';render();await fixture.whenStable();
+    expect(fixture.nativeElement.querySelector('.simple-sale')).toBeNull();
+    expect(fixture.nativeElement.textContent).toContain('Guardar y enviar a cocina');
+  });
+  it('registra una venta directa SINPE con el importe confirmado y sin pasos de cocina',async()=>{
+    directDraft('sinpe');
+    const order={id:90,total:1500,revision:1,items:[],customer_id:null,status:'open'};
+    const mutate=vi.spyOn(component,'mutate').mockResolvedValueOnce(order).mockResolvedValueOnce({...order,status:'paid',payment_method:'sinpe'});
+    vi.spyOn(component.printAgent,'printReceipt').mockResolvedValue({duplicate:false});
+    await component.submitDirectSale();
+    expect(mutate.mock.calls[0]).toEqual(['/orders',expect.objectContaining({send_to_kitchen:false,items:[{product_id:1,quantity:1,unit_price:1500}]}),'POST']);
+    expect(mutate.mock.calls[1]).toEqual(['/orders/90/pay',expect.objectContaining({method:'sinpe',received:1500,expected_revision:1})]);
+    expect(component.paymentOrder).toBeNull();expect(component.receipt.id).toBe(90);expect(component.tab).toBe('sale');
+  });
+  it('registra crédito total o parcial y exige un cliente y un importe válido antes de guardar',async()=>{
+    directDraft('credit');
+    const mutate=vi.spyOn(component,'mutate');
+    expect(component.directReady).toBe(false);await component.submitDirectSale();expect(mutate).not.toHaveBeenCalled();
+    component.setCartCustomer({customer_id:8,loyalty_code:null});
+    component.chooseSaleCredit('partial');expect(component.directReady).toBe(false);
+    component.saleInitial=1500;expect(component.directReady).toBe(false);
+    component.saleInitial=500;component.saleCreditMethod='sinpe';expect(component.directReady).toBe(true);
+    const order={id:91,total:1500,revision:1,items:[],customer_id:8,status:'open'};
+    mutate.mockResolvedValueOnce(order).mockResolvedValueOnce({id:11,paid:500,balance:1000});
+    await component.submitDirectSale();
+    expect(mutate.mock.calls[1]).toEqual(['/orders/91/credit',expect.objectContaining({customer_id:8,initial_payment:{amount:500,method:'sinpe',reference:''}})]);
+    expect(component.receipt.credit.balance).toBe(1000);
+    component.receipt=null;directDraft('credit');component.setCartCustomer({customer_id:8,loyalty_code:null});
+    mutate.mockResolvedValueOnce({...order,id:92}).mockResolvedValueOnce({id:12,paid:0,balance:1500});
+    await component.submitDirectSale();
+    expect(mutate.mock.calls[3]).toEqual(['/orders/92/credit',expect.objectContaining({initial_payment:{amount:0,method:'cash',reference:''}})]);
+  });
+  it('no cobra si el precio confirmado difiere y permite revisar el mismo pedido',async()=>{
+    directDraft('card');
+    const mutate=vi.spyOn(component,'mutate').mockResolvedValueOnce({id:93,total:1500.01,revision:1,items:[],status:'open'});
+    await component.submitDirectSale();
+    expect(mutate).toHaveBeenCalledTimes(1);expect(component.paymentOrder.id).toBe(93);
+    expect(component.method).toBe('card');expect(component.paymentReviewNotice).toContain('distinto');
+    expect(component.cart).toHaveLength(0);
+  });
+  it('conserva la venta y clave de crédito si falla la confirmación',async()=>{
+    directDraft('credit');component.setCartCustomer({customer_id:8,loyalty_code:null});
+    const mutate=vi.spyOn(component,'mutate').mockResolvedValueOnce({id:94,total:1500,revision:1,customer_id:8,items:[],status:'open'}).mockRejectedValueOnce(Error('Respuesta perdida'));
+    await component.submitDirectSale();
+    expect(component.paymentOrder.id).toBe(94);
+    const key=component.creditKey;
+    mutate.mockResolvedValueOnce({id:13,paid:0,balance:1500});
+    await component.pay();
+    expect(mutate.mock.calls[2]).toEqual(['/orders/94/credit',expect.objectContaining({request_key:key})]);
+    expect(component.paymentOrder).toBeNull();
+  });
+  it('impide cobrar sin caja, efectivo insuficiente o stock insuficiente',()=>{
+    directDraft('cash');expect(component.directReady).toBe(true);
+    component.saleCash=100;expect(component.directReady).toBe(false);
+    component.saleCash=null;component.data.register=null;expect(component.directReady).toBe(false);
+    component.data.register={id:1};component.data.products[0].stock=0;expect(component.directReady).toBe(false);
+    expect(component.directStockIssue).toContain('Existencias insuficientes');
+  });
+
 });
