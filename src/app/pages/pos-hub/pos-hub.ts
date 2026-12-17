@@ -7,6 +7,7 @@ import { PosDashboard } from './pos-dashboard';
 import { PosFinances } from './pos-finances';
 import { PosZenit } from './pos-zenit';
 import { PosCredit } from './pos-credit';
+import { PosPayables } from './pos-payables';
 import { PosConnect } from './pos-connect';
 import { appointmentOverview, AppointmentDay } from './pos-appointments';
 import { PrintAgentService } from '../../services/print-agent.service';
@@ -16,13 +17,13 @@ import { PosSplitBill } from './pos-split-bill';
 @Component({
   selector:'app-pos-hub',
   standalone:true,
-  imports:[CommonModule,FormsModule,RouterLink,PosDashboard,PosFinances,PosConnect,PosCredit,PosZenit,PosCustomerPicker,PosSplitBill],
+  imports:[CommonModule,FormsModule,RouterLink,PosDashboard,PosFinances,PosConnect,PosCredit,PosPayables,PosZenit,PosCustomerPicker,PosSplitBill],
   templateUrl:'./pos-hub.html',
   styleUrls:['./pos-hub.scss','./pos-print.scss']
 })
 export class PosHub implements OnInit, OnDestroy {
   modes=[{id:'restaurante',name:'Restaurante',icon:'01',copy:'Mesas, comandas, cocina y venta rápida.'},{id:'heladeria',name:'Heladería',icon:'02',copy:'Mostrador, productos, pedidos y existencias.'},{id:'supermercado',name:'Supermercado',icon:'03',copy:'Venta por código, inventario y control de caja.'},{id:'taller',name:'Taller mecánico',icon:'04',copy:'Órdenes de trabajo, repuestos, servicios y citas.'},{id:'salon',name:'Salón de belleza',icon:'05',copy:'Servicios, productos, clientes y agenda.'}];
-  tabs=[['dashboard','Resumen'],['sale','Nueva venta'],['orders','Pedidos'],['kitchen','Cocina'],['products','Productos'],['inventory','Inventario'],['customers','Clientes'],['cash','Caja'],['finances','Ingresos y gastos'],['credit','Cuentas por cobrar'],['reports','Reportes'],['appointments','Agenda'],['team','Mi equipo'],['audit','Autorizaciones'],['account','Mi cuenta']];
+  tabs=[['dashboard','Resumen'],['sale','Nueva venta'],['orders','Pedidos'],['kitchen','Cocina'],['products','Productos'],['inventory','Inventario'],['customers','Clientes'],['cash','Caja'],['finances','Ingresos y gastos'],['credit','Cuentas por cobrar'],['payables','Cuentas por pagar'],['reports','Reportes'],['appointments','Agenda'],['team','Mi equipo'],['audit','Autorizaciones'],['account','Mi cuenta']];
   api='https://system-lab-pos-backend.onrender.com/pos-api';
   mode=''; token=sessionStorage.getItem('systemlab-pos-token')||''; account:any=null; businesses:any[]=[]; bid=0; data:any=null; tab='dashboard';
   error=''; notice=''; busy=false; booting=true; loginEmail=''; loginPassword=''; search=''; category='';
@@ -190,7 +191,7 @@ export class PosHub implements OnInit, OnDestroy {
   get rights():any{return this.data?.permissions||{};}
   get visibleTabs(){return this.tabs.filter(t=>{
     if(t[0]==='kitchen')return ['restaurante','heladeria'].includes(this.mode);
-    if(['products','inventory','reports','audit','finances','credit'].includes(t[0]))return this.rights.manage;
+    if(['products','inventory','reports','audit','finances','credit','payables'].includes(t[0]))return this.rights.manage;
     if(t[0]==='team')return this.rights.team;
     if(t[0]==='cash')return this.rights.cash;
     if(['sale','customers','appointments'].includes(t[0]))return this.rights.sell;
@@ -201,7 +202,7 @@ export class PosHub implements OnInit, OnDestroy {
   appointmentTime(value:string){return posDate(value).toLocaleTimeString('es-CR',{timeZone:'America/Costa_Rica',hour:'2-digit',minute:'2-digit'});}
   appointmentStatus(value:string){return ({pending:'Por confirmar',confirmed:'Confirmada',completed:'Completada',cancelled:'Cancelada'} as Record<string,string>)[value]||this.status(value);}
   trackAppointmentDay(_index:number,group:AppointmentDay){return group.day;}
-  auditName(action:string){return ({price_approval:'Ajuste autorizado',staff_created:'Empleado creado',staff_access:'Permisos actualizados',staff_removed:'Acceso retirado',pin_changed:'Código actualizado',staff_password:'Contraseña restablecida',credit_sale:'Venta a crédito',credit_payment:'Abono recibido',credit_payment_void:'Abono anulado',credit_void:'Crédito anulado'} as Record<string,string>)[action]||action;}
+  auditName(action:string){return ({price_approval:'Ajuste autorizado',staff_created:'Empleado creado',staff_access:'Permisos actualizados',staff_removed:'Acceso retirado',pin_changed:'Código actualizado',staff_password:'Contraseña restablecida',credit_sale:'Venta a crédito',credit_payment:'Abono recibido',credit_payment_void:'Abono anulado',credit_void:'Crédito anulado',payable_created:'Cuenta por pagar registrada',payable_payment:'Abono a deuda',payable_payment_void:'Abono a deuda anulado',payable_void:'Cuenta por pagar anulada'} as Record<string,string>)[action]||action;}
   roleName(role:string){return role==='owner'?'Dueño':this.roles.find(r=>r.id===role)?.name||role;}
   get needsApproval(){return this.discount>0||this.cart.some(i=>+i.price!==+(this.data?.products.find((p:any)=>p.id===i.product_id)?.price??i.price));}
   canCancel(o:any){return this.rights.manage||(!o.split_parent_id&&this.rights.sell&&o.status==='open'&&o.account_id===this.account.id);}

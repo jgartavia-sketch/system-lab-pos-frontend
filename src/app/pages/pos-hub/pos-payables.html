@@ -1,0 +1,78 @@
+<p class="error" role="alert" *ngIf="error">{{error}}</p>
+<p class="success" role="status" *ngIf="notice">{{notice}}</p>
+<div class="metrics">
+  <article><span>Saldo pendiente</span><strong>{{money(data.balance)}}</strong></article>
+  <article><span>Cuentas pendientes</span><strong>{{pendingCount}}</strong></article>
+  <article><span>Saldo vencido</span><strong>{{money(data.overdue)}}</strong></article>
+</div>
+<article class="new-payable">
+  <h2>Nueva cuenta por pagar</h2>
+  <form #debtForm="ngForm" (ngSubmit)="debtForm.valid&&create()">
+    <div class="payable-create-fields">
+      <label>Empresa o persona a la que se le debe<input name="creditorName" [(ngModel)]="debt.name" maxlength="160" placeholder="Ej. Proveedor ABC" required [disabled]="busy||loading"></label>
+      <label>Monto total (₡)<input type="number" inputmode="decimal" name="original" [(ngModel)]="debt.amount" min="0.01" max="999999999" step="0.01" placeholder="0,00" required [disabled]="busy||loading"></label>
+    </div>
+    <details><summary>Referencia o fecha límite (opcional)</summary>
+      <div class="payable-create-fields">
+        <label>Factura o referencia<input name="reference" [(ngModel)]="debt.reference" maxlength="100" [disabled]="busy||loading"></label>
+        <label>Fecha límite de pago<input name="dueDate" type="date" [(ngModel)]="debt.due" [disabled]="busy||loading"></label>
+      </div>
+    </details>
+    <button type="submit" class="primary" [disabled]="busy||loading||debtForm.invalid||!validDebt">Registrar deuda</button>
+    <small class="payable-hint">Registrar la deuda no mueve dinero de la caja.</small>
+  </form>
+</article>
+<div class="heading"><h2>Mis cuentas</h2><button type="button" (click)="load()" [disabled]="busy||loading">Actualizar</button></div>
+<div class="filters">
+  <label>Buscar empresa, persona o referencia<input name="query" [(ngModel)]="query" placeholder="Buscar cuenta"></label>
+  <label>Mostrar<select name="filter" [(ngModel)]="filter"><option value="pending">Con saldo pendiente</option><option value="paid">Saldadas</option><option value="voided">Anuladas</option><option value="all">Todas</option></select></label>
+</div>
+<p *ngIf="loading" role="status">Consultando cuentas…</p>
+<p *ngIf="!loading&&!accounts.length">No hay cuentas en esta vista.</p>
+<div class="credit-layout">
+  <div class="accounts">
+    <article class="account" *ngFor="let c of accounts" [class.selected]="selectedId===c.id">
+      <div class="heading"><h3>{{c.creditor_name}}</h3><span class="badge">{{state(c.status)}}</span></div>
+      <p><small>Cuenta #{{c.id}} · {{date(c.created_at)}}</small><br><span *ngIf="c.reference">Referencia: {{c.reference}}<br></span><small>{{due(c.due_date)}}</small></p>
+      <dl><div><dt>Monto original</dt><dd>{{money(c.original)}}</dd></div><div><dt>Abonado</dt><dd>{{money(c.paid)}}</dd></div><div class="balance"><dt>Saldo pendiente</dt><dd>{{money(c.balance)}}</dd></div></dl>
+      <button class="account-action" type="button" (click)="select(c)" [disabled]="busy||loading">{{+c.balance>0?'Ver cuenta y abonar':'Ver historial'}}</button>
+    </article>
+  </div>
+  <article class="detail" *ngIf="selected as c">
+    <div class="heading"><div><h3>{{c.creditor_name}}</h3><p>Cuenta #{{c.id}} · {{state(c.status)}}</p></div><button type="button" (click)="selectedId=0;receipt=null" aria-label="Cerrar detalle" [disabled]="busy">×</button></div>
+    <div class="balance-large"><span>Saldo pendiente</span><strong>{{money(c.balance)}}</strong></div>
+    <p>Original {{money(c.original)}} · Abonado {{money(c.paid)}}</p>
+    <p *ngIf="c.due_date">Fecha límite: {{due(c.due_date)}}</p>
+    <ng-container *ngIf="forms[c.id] as f">
+      <form *ngIf="+c.balance>0&&c.status!=='voided'" #paymentForm="ngForm" (ngSubmit)="paymentForm.valid&&pay(c)">
+        <h3>Registrar abono</h3>
+        <label>Monto pagado (₡)<input type="number" name="paymentAmount" min="0.01" [max]="+c.balance" step="0.01" [(ngModel)]="f.amount" placeholder="0,00" required [disabled]="busy||loading"></label>
+        <button type="button" (click)="f.amount=+c.balance" [disabled]="busy||loading">Pagar saldo completo</button>
+        <label>Forma de pago<select name="method" [ngModel]="f.method" (ngModelChange)="f.method=$event;f.fromRegister=false" [disabled]="busy||loading"><option value="cash">Efectivo</option><option value="sinpe">SINPE</option><option value="card">Tarjeta</option><option value="transfer">Transferencia</option></select></label>
+        <label class="payable-check" *ngIf="f.method==='cash'"><input type="checkbox" name="fromRegister" [(ngModel)]="f.fromRegister" [disabled]="busy||loading">El efectivo sale de la caja abierta</label>
+        <p class="error" *ngIf="f.method==='cash'&&f.fromRegister&&!hasRegister">Abrí caja antes de registrar una salida de efectivo.</p>
+        <label>Referencia (opcional)<input name="paymentReference" maxlength="100" [(ngModel)]="f.reference" [disabled]="busy||loading"></label>
+        <div class="payable-after"><span>Saldo después del abono</span><strong>{{money(+c.balance-(+(f.amount||0)))}}</strong></div>
+        <small class="payable-hint">Registrá solo dinero que ya pagaste. El abono aparecerá en las salidas de dinero; no lo vuelvas a registrar en Ingresos y gastos.</small>
+        <button type="submit" class="primary account-action" [disabled]="busy||loading||paymentForm.invalid||!validPayment(c)">Registrar abono</button>
+      </form>
+    </ng-container>
+    <h3>Historial de abonos</h3>
+    <p *ngIf="!c.payments.length">Todavía no hay abonos.</p>
+    <div class="payment" *ngFor="let p of c.payments">
+      <div class="payment-line"><div><strong>{{date(p.created_at)}}</strong><small>{{method(p.method)}}<span *ngIf="p.cash_movement_id"> · Caja</span> · Comprobante #{{p.id}}</small></div><strong [class.voided]="p.voided_at">{{money(p.amount)}}</strong></div>
+      <p *ngIf="p.reference">Referencia: {{p.reference}}</p><p class="voided" *ngIf="p.voided_at">Anulado el {{date(p.voided_at)}}: {{p.void_reason}}</p>
+      <button type="button" (click)="showReceipt(c,p)" [disabled]="busy">Ver comprobante</button>
+      <button type="button" class="danger" *ngIf="!p.voided_at&&c.status!=='voided'" (click)="voidPayment(c,p)" [disabled]="busy||loading">Anular abono</button>
+    </div>
+    <details *ngIf="c.status!=='voided'"><summary>Corregir cuenta</summary><p>Si se registró por error, podés anularla. Primero anulá sus abonos vigentes. Se conserva el historial.</p><button type="button" class="danger" (click)="voidAccount(c)" [disabled]="busy||loading">Anular cuenta</button></details>
+    <p *ngIf="c.void_reason" class="voided">Motivo: {{c.void_reason}}</p>
+  </article>
+</div>
+<article class="receipt" *ngIf="receipt as p">
+  <h3>Comprobante interno de abono #{{p.id}}</h3>
+  <p>{{receiptAccount?.creditor_name}} · Cuenta #{{receiptId}}</p>
+  <p>{{date(p.created_at)}} · {{method(p.method)}} · {{money(p.amount)}}</p>
+  <p *ngIf="p.reference">Referencia: {{p.reference}}</p><p>Saldo actual: <strong>{{money(receiptAccount?.balance)}}</strong></p><p *ngIf="p.voided_at" class="voided">ANULADO · {{p.void_reason}}</p>
+  <div class="actions"><button type="button" (click)="print()">Imprimir / guardar PDF</button><button type="button" (click)="receipt=null">Cerrar</button></div>
+</article>
